@@ -11,9 +11,14 @@ name: Do Not Merge
 # PRs from forks get a read-only token, which can neither label nor post the status.
 # The ruleset requires the status by its name, "Do not merge label": keep it.
 
+# main merges through a merge queue, which needs every required status on the queue's own commit
+# too. A PR only joins the queue once this status passed on its head, so the queue's commit is
+# simply marked as passing.
+
 on:
   pull_request:
     types: [opened, reopened, synchronize, labeled, unlabeled]
+  merge_group:
 
 permissions:
   issues: write
@@ -22,7 +27,7 @@ permissions:
 
 # The latest label change wins.
 concurrency:
-  group: do-not-merge-${{ github.event.pull_request.number }}
+  group: do-not-merge-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
 jobs:
@@ -37,7 +42,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" -f 'labels[]=1. do not merge' --silent
+      - name: Pass the merge queue's commit
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=success -f context='Do not merge label' \
+            -f description='Checked on the PR before it joined the merge queue' --silent
       - name: Set the status from the label
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
