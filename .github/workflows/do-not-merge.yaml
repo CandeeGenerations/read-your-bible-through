@@ -1,0 +1,56 @@
+name: Do Not Merge
+
+# Every newly opened PR gets the "1. do not merge" label, whoever opens it, and the PR's head commit
+# gets a "Do not merge label" commit status that fails while the label is on. With that status
+# required in main's branch ruleset, a PR can't merge until Tyler takes the label off (which
+# re-runs this). Ported from CandeeGenerations/central-flock.
+# It's a commit status rather than a failing job so the ruleset can require one fixed name, and so
+# a labeled PR doesn't read as broken CI.
+# Labeling and checking share one job because a label added with the workflow token fires no
+# `labeled` event, so a separate check could pass before the label lands.
+# PRs from forks get a read-only token, which can neither label nor post the status.
+# The ruleset requires the status by its name, "Do not merge label": keep it.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  issues: write
+  pull-requests: write
+  statuses: write
+
+# The latest label change wins.
+concurrency:
+  group: do-not-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  do-not-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label a new PR
+        if: >-
+          github.event.action == 'opened' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" -f 'labels[]=1. do not merge' --silent
+      - name: Set the status from the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Read the labels first: piped straight into grep -q, gh can die of SIGPIPE when grep exits
+          # early, and under pipefail that would read as "no label".
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')
+          if grep -Fqx '1. do not merge' <<<"$labels"; then
+            state=failure description='Remove the "1. do not merge" label to allow merging'
+          else
+            state=success description='No "1. do not merge" label'
+          fi
+          echo "$description"
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" -f context='Do not merge label' \
+            -f description="$description" --silent
